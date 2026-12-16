@@ -1,0 +1,13 @@
+laspy[lazrs]
+numpy
+scipy
+shapely>=2
+rasterio
+pyfqmr
+triangle
+pycollada
+opencv-python-headless
+flask
+pyproj
+mapbox-vector-tile
+requests

@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Site 3D — contexte LiDAR HD pour SketchUp</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --ink:#1d2330; --muted:#677084; --line:#e3e6ec; --accent:#2f6fed; --ok:#1f9d55; --err:#c53030; --bg:#f6f7f9; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); height:100vh; display:grid; grid-template-columns: 1fr 380px; }
+  #map { height:100vh; }
+  aside { background:#fff; border-left:1px solid var(--line); display:flex; flex-direction:column; height:100vh; overflow:auto; }
+  header { padding:18px 20px 10px; }
+  h1 { font-size:17px; margin:0 0 2px; }
+  header p { margin:0; color:var(--muted); font-size:12.5px; }
+  section { padding:14px 20px; border-top:1px solid var(--line); }
+  label.small { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
+  .search { position:relative; }
+  .search input { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:8px; font:inherit; }
+  .search input:focus { outline:2px solid #cfdcfb; border-color:var(--accent); }
+  #sugg { position:absolute; left:0; right:0; top:100%; background:#fff; border:1px solid var(--line); border-radius:8px; margin-top:4px; z-index:1000; display:none; box-shadow:0 6px 20px rgba(0,0,0,.08); }
+  #sugg div { padding:8px 11px; cursor:pointer; }
+  #sugg div:hover { background:#f1f4fb; }
+  .tile { font-variant-numeric: tabular-nums; }
+  .tile b { font-size:15px; }
+  .kv { display:grid; grid-template-columns: auto 1fr; gap:3px 12px; margin-top:8px; font-size:13px; }
+  .kv span:nth-child(odd) { color:var(--muted); }
+  .opts { display:grid; gap:8px; margin-top:6px; }
+  .opts label { display:flex; align-items:center; gap:8px; }
+  .opts input[type=number] { width:64px; padding:4px 6px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  button { font:inherit; border:0; border-radius:8px; padding:10px 14px; cursor:pointer; }
+  .primary { background:var(--accent); color:#fff; width:100%; font-weight:600; }
+  .primary:disabled { background:#b9c7e6; cursor:default; }
+  .ghost { background:#eef2fb; color:var(--accent); }
+  .muted { color:var(--muted); }
+  #status { font-size:13px; }
+  #status .step { font-weight:600; }
+  #status.ok .step { color:var(--ok); } #status.err .step { color:var(--err); }
+  .bar { height:4px; background:var(--line); border-radius:4px; overflow:hidden; margin:8px 0; }
+  .bar i { display:block; height:100%; width:30%; background:var(--accent); animation: slide 1.2s infinite ease-in-out; }
+  @keyframes slide { 0%{margin-left:-30%} 100%{margin-left:100%} }
+  details { margin-top:8px; } details pre { font-size:11px; max-height:160px; overflow:auto; background:var(--bg); padding:8px; border-radius:6px; white-space:pre-wrap; }
+  #viewer { height:300px; border-radius:8px; overflow:hidden; background:#eef0f3; margin-top:10px; display:none; position:relative; }
+  #viewer canvas { display:block; }
+  .row { display:flex; gap:8px; margin-top:10px; } .row > * { flex:1; text-align:center; text-decoration:none; }
+  .hint { font-size:12px; color:var(--muted); margin-top:8px; }
+  .layers { position:absolute; z-index:500; top:10px; left:54px; background:#fff; border-radius:8px; padding:4px; box-shadow:0 2px 10px rgba(0,0,0,.15); display:flex; gap:4px; }
+  .layers button { padding:6px 10px; background:transparent; font-size:12.5px; }
+  .layers button.on { background:#eef2fb; color:var(--accent); font-weight:600; }
+  @media (max-width: 800px) { body { grid-template-columns:1fr; grid-template-rows: 50vh auto; } #map{height:50vh} aside{height:auto} }
+</style>
+</head>
+<body>
+<div style="position:relative">
+  <div id="map"></div>
+  <div class="layers"><button id="lyPlan" class="on">Plan</button><button id="lyOrtho">Photo</button></div>
+</div>
+<aside>
+  <header>
+    <h1>Site 3D</h1>
+    <p>Terrain, bâtiments avec toitures réelles, routes et orthophoto à partir du LiDAR HD de l'IGN, exportés pour SketchUp.</p>
+  </header>
+  <section>
+    <label class="small" for="q">Adresse ou lieu</label>
+    <div class="search"><input id="q" placeholder="ex. 1 boulevard de la Croisette, Cannes" autocomplete="off"><div id="sugg"></div></div>
+    <p class="hint">…ou clique directement sur la carte.</p>
+  </section>
+  <section id="tileBox" style="display:none">
+    <div class="tile"><span class="muted">Dalle</span><br><b id="tName"></b></div>
+    <div class="kv" id="tKv"></div>
+    <div class="opts">
+      <label><input type="checkbox" id="oFlat"> Routes en couleur unie (sans photo)</label>
+      <label>Trottoirs <input type="number" id="oWalk" value="2" min="0" max="5" step="0.5"> m <span class="muted">(0 = aucun)</span></label>
+    </div>
+    <div style="margin-top:12px"><button class="primary" id="go" disabled>Générer le modèle 3D</button></div>
+  </section>
+  <section id="jobBox" style="display:none">
+    <div id="status"><div class="step" id="jStep"></div><div class="bar" id="jBar"><i></i></div></div>
+    <details><summary class="muted">Journal</summary><pre id="jLog"></pre></details>
+    <div id="viewer"></div>
+    <div class="row" id="dl" style="display:none">
+      <a class="primary" id="dlZip" href="#" style="padding:10px 14px;border-radius:8px">Télécharger (.zip)</a>
+    </div>
+    <p class="hint" id="dlHint" style="display:none">Dans SketchUp : Fichier → Importer → COLLADA (.dae). Garde l'image <code>ortho.jpg</code> à côté du .dae. Origine du modèle = coin sud-ouest de la dalle (voir <code>origine.txt</code>).</p>
+  </section>
+  <section class="muted" style="font-size:11.5px;margin-top:auto">Données : IGN — LiDAR HD, BD ORTHO, BD TOPO (Licence Ouverte Etalab 2.0).</section>
+</aside>
+
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
+<script>
+const wmts = l => `https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${l}&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=` ;
+const plan = L.tileLayer(wmts('GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2') + 'image/png', { maxZoom: 19, attribution: '© IGN' });
+const photo = L.tileLayer(wmts('ORTHOIMAGERY.ORTHOPHOTOS') + 'image/jpeg', { maxZoom: 19, attribution: '© IGN' });
+const map = L.map('map', { center: [46.6, 2.4], zoom: 6, layers: [plan] });
+document.getElementById('lyPlan').onclick = e => { map.removeLayer(photo); plan.addTo(map); e.target.classList.add('on'); lyOrtho.classList.remove('on'); };
+document.getElementById('lyOrtho').onclick = e => { map.removeLayer(plan); photo.addTo(map); e.target.classList.add('on'); lyPlan.classList.remove('on'); };
+
+let sel = null, rect = null, marker = null;
+const $ = id => document.getElementById(id);
+
+// ---- address search (IGN géocodage)
+let timer;
+$('q').addEventListener('input', () => {
+  clearTimeout(timer);
+  const t = $('q').value.trim();
+  if (t.length < 3) { $('sugg').style.display = 'none'; return; }
+  timer = setTimeout(async () => {
+    try {
+      const r = await fetch(`https://data.geopf.fr/geocodage/completion?text=${encodeURIComponent(t)}&type=StreetAddress,PositionOfInterest&maximumResponses=6`);
+      const d = await r.json();
+      const box = $('sugg'); box.innerHTML = '';
+      (d.results || []).forEach(res => {
+        const div = document.createElement('div');
+        div.textContent = res.fulltext;
+        div.onclick = () => { box.style.display = 'none'; $('q').value = res.fulltext; pick(res.y, res.x, 16); };
+        box.appendChild(div);
+      });
+      box.style.display = (d.results || []).length ? 'block' : 'none';
+    } catch (e) { console.warn(e); }
+  }, 250);
+});
+document.addEventListener('click', e => { if (!e.target.closest('.search')) $('sugg').style.display = 'none'; });
+map.on('click', e => pick(e.latlng.lat, e.latlng.lng));
+
+// ---- tile selection
+async function pick(lat, lon, zoom) {
+  if (zoom) map.setView([lat, lon], zoom);
+  if (marker) marker.remove();
+  marker = L.circleMarker([lat, lon], { radius: 5, color: '#2f6fed', fillOpacity: 1 }).addTo(map);
+  $('tileBox').style.display = 'block'; $('go').disabled = true;
+  $('tName').textContent = 'Recherche…'; $('tKv').innerHTML = '';
+  const t = await (await fetch(`/api/tile?lat=${lat}&lon=${lon}`)).json();
+  sel = { lat, lon, ...t };
+  if (rect) rect.remove();
+  rect = L.polygon(t.corners, { color: t.available ? '#1f9d55' : '#c53030', weight: 2, fillOpacity: .12 }).addTo(map);
+  if (!zoom) map.fitBounds(rect.getBounds(), { padding: [40, 40] });
+  $('tName').textContent = t.name;
+  const kv = [['Emprise', '1 km × 1 km'], ['Lambert-93', `X ${t.x0} · Y ${t.y0}`]];
+  if (t.available) {
+    if (t.acquisition) kv.push(['Relevé', t.acquisition]);
+    if (t.points) kv.push(['Points', (t.points / 1e6).toFixed(1) + ' millions']);
+    kv.push(['État', t.cached ? 'déjà générée' : 'disponible']);
+  } else kv.push(['État', t.error || 'pas encore publiée par l\'IGN']);
+  $('tKv').innerHTML = kv.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+  $('go').disabled = !t.available;
+}
+
+// ---- build
+$('go').onclick = async () => {
+  $('go').disabled = true;
+  $('jobBox').style.display = 'block'; $('status').className = ''; $('jBar').style.display = 'block';
+  $('viewer').style.display = 'none'; $('dl').style.display = 'none'; $('dlHint').style.display = 'none';
+  const r = await fetch('/api/build', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lat: sel.lat, lon: sel.lon, options: { flat_roads: $('oFlat').checked, sidewalk: +$('oWalk').value } }) });
+  const { id } = await r.json();
+  poll(id);
+};
+async function poll(id) {
+  const j = await (await fetch('/api/job/' + id)).json();
+  $('jStep').textContent = j.step; $('jLog').textContent = j.log.join('\n');
+  if (j.state === 'running') return setTimeout(() => poll(id), 800);
+  $('jBar').style.display = 'none'; $('go').disabled = false;
+  if (j.state === 'error') { $('status').className = 'err'; return; }
+  $('status').className = 'ok';
+  $('dlZip').href = '/zip/' + j.tile; $('dl').style.display = 'flex'; $('dlHint').style.display = 'block';
+  window.show3d('/files/' + j.tile + '/model.dae?t=' + Date.now());
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { ColladaLoader } from 'three/addons/loaders/ColladaLoader.js';
+let renderer, scene, camera, controls, current;
+window.show3d = (url) => {
+  const el = document.getElementById('viewer'); el.style.display = 'block';
+  if (!renderer) {
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(devicePixelRatio); el.appendChild(renderer.domElement);
+    scene = new THREE.Scene(); scene.background = new THREE.Color(0xeef0f3);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f99, 2.2));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(-1, 2, 1.2); scene.add(sun);
+    camera = new THREE.PerspectiveCamera(40, 1, 1, 10000);
+    controls = new OrbitControls(camera, renderer.domElement);
+    const loop = () => { requestAnimationFrame(loop); controls.update(); renderer.render(scene, camera); }; loop();
+    new ResizeObserver(() => { const w = el.clientWidth, h = el.clientHeight; renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }).observe(el);
+  }
+  new ColladaLoader().load(url, c => {
+    if (current) scene.remove(current);
+    current = c.scene;
+    current.traverse(o => { if (o.isMesh) { const ms = Array.isArray(o.material) ? o.material : [o.material]; ms.forEach(m => { m.side = THREE.DoubleSide; }); } });
+    scene.add(current);
+    const box = new THREE.Box3().setFromObject(current), ctr = box.getCenter(new THREE.Vector3());
+    camera.position.set(ctr.x - 600, ctr.y + 650, ctr.z + 600); controls.target.copy(ctr); controls.update();
+  });
+};
+</script>
+</body>
+</html>
